@@ -59,13 +59,39 @@ class Store:
             records = self.read(db, module)
             token = self.active.set((db, module, records))
             try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                yield records
+                self._write_records(db, module, records)
             finally:
                 self.active.reset(token)
+
+    @contextmanager
+    def edit_multi(self, modules):
+        """在同一个 BEGIN IMMEDIATE 事务内同时编辑多个模块的记录列表。
+
+        领苗分配需要在一次写事务里完成「占用交接单 + 扣减苗源库存 + 回写地块」，
+        SQLite 的 RESERVED 写锁会把并发的领取请求串行化，配合事务内的
+        检查-占用判断，保证同一份苗只会交给一块地。
+        产出的字典 module -> records 为可变列表，退出时统一落盘。
+        """
+        module_names = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            payload = {name: self.read(db, name) for name in module_names}
+            token = self.active.set(("multi", db, payload))
+            try:
+                yield payload
+                for name, records in payload.items():
+                    self._write_records(db, name, records)
+            finally:
+                self.active.reset(token)
+
+    @staticmethod
+    def _write_records(db, module, records):
+        db.execute(
+            "INSERT INTO modules(name, records) VALUES (?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+            (module, json.dumps(records, ensure_ascii=False)),
+        )
 
     @staticmethod
     def read(db, module):
@@ -80,6 +106,9 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
+            if active[0] == "multi":
+                _, db, payload = active
+                return payload[module]
             db, current, records = active
             return records if module == current else self.read(db, module)
         with closing(self.connect()) as db:

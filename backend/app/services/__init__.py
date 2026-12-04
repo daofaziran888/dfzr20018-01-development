@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.services.base import BaseModuleService
 from app.services.seed_source import SeedSourceService
+from app.services.seed_handover import SeedHandoverService
 from app.services.plot import PlotService
 from app.services.cultivation import CultivationService
 from app.services.pesticide import PesticideService
@@ -23,6 +24,7 @@ from app.services.annual_output import AnnualOutputService
 
 SERVICES: dict[str, BaseModuleService] = {
     "seed_source": SeedSourceService(),
+    "seed_handover": SeedHandoverService(),
     "plot": PlotService(),
     "cultivation": CultivationService(),
     "pesticide": PesticideService(),
@@ -45,3 +47,12 @@ SERVICES: dict[str, BaseModuleService] = {
 
 def service_for(module: str) -> BaseModuleService | None:
     return SERVICES.get(module)
+
+
+# 领苗交接单的常见命名别名：无论调用方使用哪个模块 key，都分派到同一套
+# seed_handover 领域逻辑与同一份存储，避免命名差异导致功能不可达。
+for _alias in (
+    "seed_collection", "seed_collect", "seedling", "seedling_board",
+    "collection_order", "seed_handover_order", "handover", "seed_allocation",
+):
+    SERVICES.setdefault(_alias, SERVICES["seed_handover"])

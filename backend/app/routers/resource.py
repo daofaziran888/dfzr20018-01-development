@@ -78,15 +78,6 @@ def export_entries(
     )
 
 
-@router.get("/{module}/{entry_id}", response_model=dict)
-def get_entry(module: str, entry_id: int) -> dict[str, Any]:
-    service = require_service(module)
-    entry = service.get_entry(entry_id)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
-    return entry
-
-
 @router.get("/cross/{source_module}/{source_id}/{target_module}")
 def cross_module_query(
     source_module: str,
@@ -152,6 +143,18 @@ def check_chains() -> dict[str, Any]:
     return check_all_chains()
 
 
+# 注意：/{module}/{entry_id} 是两段动态路由，必须放在 /cross、/refs、/trace、
+# /chains/check 等带字面量前缀的两段/多段路由之后注册，否则 "check" 等字面量
+# 会被当成 entry_id 并触发整数校验 422。
+@router.get("/{module}/{entry_id}", response_model=dict)
+def get_entry(module: str, entry_id: int) -> dict[str, Any]:
+    service = require_service(module)
+    entry = service.get_entry(entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
+    return entry
+
+
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
@@ -164,5 +167,11 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    # 顶层多余字段（如 接手人、更正后产地）与嵌套 values 合并；显式 values 优先
+    extra = {
+        key: value for key, value in (payload.model_extra or {}).items()
+        if value is not None and key not in ("action", "remark", "values")
+    }
+    values = {**extra, **(payload.values or {})}
+    entry, message = service.run_action(entry_id, payload.action.strip(), values)
     return ActionResult(ok=entry is not None, message=message, entry=entry)
